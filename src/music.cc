@@ -57,8 +57,8 @@ namespace music {
         }
 
         playback_state_t latest_state() {
-            const unsigned long state = bsp_sys_enter_critical();
             (void) wait_for_update(0);
+            const unsigned long state = bsp_sys_enter_critical();
             const playback_state_t current { request, revision, paused };
             bsp_sys_exit_critical(state);
             return current;
@@ -71,8 +71,8 @@ namespace music {
                 return false;
             }
             paused = value;
-            notify_player();
             bsp_sys_exit_critical(state);
+            notify_player();
             return true;
         }
 
@@ -99,13 +99,14 @@ namespace music {
                 bsp_sys_exit_critical(state);
                 return false;
             }
-            finish_waiter(request.waiter, false);
+            blocking_waiter_t *const prev_waiter = request.waiter;
             request = { tones.data(), tones.size(), duty_cycle, waiter };
             ++revision;
             active = true;
             paused = false;
-            notify_player();
             bsp_sys_exit_critical(state);
+            finish_waiter(prev_waiter, false);
+            notify_player();
             return true;
         }
 
@@ -153,21 +154,26 @@ namespace music {
 
                     const unsigned long finish_state = bsp_sys_enter_critical();
                     const bool completed = revision == current_revision;
+                    blocking_waiter_t *done_waiter = nullptr;
                     if (completed) {
-                        finish_waiter(current.waiter, tone_index == current.size);
+                        done_waiter = current.waiter;
                         request = {};
                         active = false;
                         paused = false;
                     }
                     bsp_sys_exit_critical(finish_state);
-                    if (completed) break;
+                    if (completed) {
+                        finish_waiter(done_waiter, tone_index == current.size);
+                        break;
+                    }
                 }
             }
         }
     }
 
     bool init() {
-        const unsigned long state = bsp_sys_enter_critical();
+        if (bsp_sys_in_isr()) return false;
+        vTaskSuspendAll();
         if (player_task == nullptr) {
             bsp_buzzer_quiet();
             player_task = xTaskCreateStatic(
@@ -176,7 +182,7 @@ namespace music {
             );
         }
         const bool result = player_task != nullptr;
-        bsp_sys_exit_critical(state);
+        (void) xTaskResumeAll();
         return result;
     }
 
@@ -208,13 +214,14 @@ namespace music {
             bsp_sys_exit_critical(state);
             return;
         }
-        finish_waiter(request.waiter, false);
+        blocking_waiter_t *const prev_waiter = request.waiter;
         request = {};
         ++revision;
         active = false;
         paused = false;
-        notify_player();
         bsp_sys_exit_critical(state);
+        finish_waiter(prev_waiter, false);
+        notify_player();
     }
 
     bool busy() {
